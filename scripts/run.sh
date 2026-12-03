@@ -24,6 +24,8 @@
 #   VARIANT   binary 後綴，例如 _FIXALL_DBG -> bin/MQSim_<方案>_FIXALL_DBG（用 scripts/build.sh 編）
 #   N         T-ES timeout（ms），預設 64；不是 64 時目錄名加 _<N>
 #   QFETCH    config 的 Queue_Fetch_Size，預設 512
+#   ERS_READ_THRESHOLD_NS  覆寫 erase 剩餘時間的搶占門檻（ns），例如 100000 或 700000
+#             預設沿用 config。指定時，預設結果目錄尾端加上 _susth<門檻>
 #   JOBS      同時最多跑幾個，預設 2
 #   OUT       結果目錄，預設依設定自動命名（見下）
 #   MAX_LOST  完成的請求比產生的少幾筆以內還算跑完，預設 0
@@ -65,6 +67,8 @@ SCHEMES=${SCHEMES:-"BASE DES TES TESE IDEAL ES IES"}
 VARIANT=${VARIANT:-}
 N=${N:-64}
 QFETCH=${QFETCH:-512}
+ERS_READ_THRESHOLD_NS=${ERS_READ_THRESHOLD_NS:-}
+case "$ERS_READ_THRESHOLD_NS" in *[!0-9]*) echo "!! ERS_READ_THRESHOLD_NS 必須是非負整數" >&2; exit 1;; esac
 JOBS=${JOBS:-2}
 MAX_LOST=${MAX_LOST:-0}
 TRACE_DIR=${TRACE_DIR:-$ROOT/runs/fig6}
@@ -108,6 +112,7 @@ case "$WORKLOAD" in
   *)
     echo "!! 請指定 WORKLOAD=fio | tpcc | starve | act" >&2; exit 1 ;;
 esac
+if [ -n "$ERS_READ_THRESHOLD_NS" ]; then default_out="${default_out}_susth${ERS_READ_THRESHOLD_NS}"; fi
 OUT=${OUT:-$default_out}
 case "$OUT" in /*) ;; *) OUT="$ROOT/$OUT" ;; esac
 export WORKLOAD SCHEMES VARIANT N QFETCH JOBS MAX_LOST TRACE_DIR TRACE OCC RELAY MAG OUT
@@ -202,6 +207,9 @@ for s in $SCHEMES; do
   mkdir -p "$dir"
   cp "$ROOT/atc19/$CFG" "$WL_SRC/$WL" "$dir/"
   set_xml "$dir/$CFG" Queue_Fetch_Size "$QFETCH"
+  if [ -n "$ERS_READ_THRESHOLD_NS" ]; then
+    set_xml "$dir/$CFG" Preferred_suspend_erase_time_for_read "$ERS_READ_THRESHOLD_NS"
+  fi
   if [ "$WORKLOAD" = "starve" ]; then
     # 作者原檔的結束標籤寫錯了（</<Generated_Aligned_Addresses>），只修複本
     sed -i.sedtmp 's#</<Generated_Aligned_Addresses>#</Generated_Aligned_Addresses>#' "$dir/$WL" && rm -f "$dir/$WL.sedtmp"
@@ -221,6 +229,7 @@ done
 echo ">> workload：${WORKLOAD}，結果目錄：$OUT"
 if [ "$WORKLOAD" = "tpcc" ]; then echo ">> trace：$TRACE_DIR/${TRACE}（重播 ${RELAY} 輪），佔用率 ${OCC}%"; fi
 if [ "$WORKLOAD" = "act" ]; then echo ">> ACT ${MAG}×：128KB read / 128KB write 各 $((24 * MAG)) 個/秒，1.5KB read $((2000 * MAG)) 個/秒"; fi
+if [ -n "$ERS_READ_THRESHOLD_NS" ]; then echo ">> XML erase read suspend 門檻：${ERS_READ_THRESHOLD_NS} ns"; fi
 echo ">> 方案：${SCHEMES}（binary 後綴 '${VARIANT}'，Queue_Fetch_Size ${QFETCH}，T-ES N=${N}ms，同時最多 ${JOBS} 個）"
 
 if [ "${DRY:-0}" = "1" ]; then echo ">> DRY=1：只建立目錄，不執行"; exit 0; fi

@@ -342,6 +342,7 @@ int main(int argc, char* argv[])
 		std::cout << "ERS_CANCEL_TO_ENABLE: " << ((ERS_CANCEL_TO_ENABLE) ? "TRUE" : "FALSE") << std::endl;
 		std::cout << "ERS_DEFER_SUS_ENABLE: " << ((ERS_DEFER_SUS_ENABLE) ? "TRUE" : "FALSE") << std::endl;
 		std::cout << "ERS_TO_BY_ERASE_AGE: " << ((ERS_TO_BY_ERASE_AGE) ? "TRUE" : "FALSE") << std::endl;
+		std::cout << "ERS_SUS_FAST12: " << (ERS_SUS_FAST12 ? "TRUE" : "FALSE") << std::endl;
 		std::cout << "ERS_FAST12_RESUME_PENALTY: " << ((ERS_SUS_FAST12 && ERS_FAST12_RESUME_PENALTY) ? "TRUE" : "FALSE") << std::endl;
 		std::cout << "ERS_IDEAL_SUS_ENABLE: " << ((ERS_IDEAL_SUS_ENABLE) ? "TRUE" : "FALSE") << std::endl;
 #if (FIX_CHIP_BUFFER_MERGE || FIX_PARTIAL_READ_CHECK)
@@ -367,6 +368,10 @@ int main(int argc, char* argv[])
 #endif
 
 #if (ACT_SIMULATION)
+		std::cout << "ACT_STRESS_CHECK_ENABLE: " << (ACT_STRESS_CHECK_ENABLE ? "TRUE" : "FALSE") << std::endl;
+		std::cout << "ERS_READ_THRESHOLD_NS: "
+			<< (ERS_IDEAL_SUS_ENABLE ? 0 : exec_params->SSD_Device_Configuration.Preferred_suspend_erase_time_for_read)
+			<< std::endl;
 		PRINT_MESSAGE("ACT Mag set to " << ACT_MAG_COUNT );
 		assert (ACT_MAG_COUNT > 0);
 #endif

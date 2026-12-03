@@ -2,6 +2,7 @@
 #include "../../sim/Engine.h"
 #include "Flash_Chip.h"
 #include <assert.h>
+#include <cstring>
 
 extern bool gnStartPrint;
 
@@ -46,10 +47,12 @@ namespace NVM
 
 			UrgentGCWriteSchCount = 0;
 
+			ErsLoopBarrierTime = 0;
+			PgmISPPRemainingTime = 0;
 			CurrentERSSuspendCount = 0;
 			MaxSuspendCount = 0;
 
-			memset(Suspension_Dist, 0, sizeof(Suspension_Dist));
+			std::memset(Suspension_Dist, 0, sizeof(Suspension_Dist));
 		}
 
 		std::vector<Die*> Flash_Chip::All_dies;

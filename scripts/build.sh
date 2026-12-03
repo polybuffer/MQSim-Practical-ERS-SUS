@@ -19,6 +19,7 @@
 #   MP=1      MULTI_PROCESS_IO_GEN（QD 的每個位置固定是 read 或 write，模擬多個 thread；Fig 3 用）-> _MP
 #   ACT=1     ACT_SIMULATION（作者的 ACT 產生器：QD3 = 128KB read、128KB write、1.5KB read 三個 thread；Fig 5 用）-> _ACT
 #             不能和 MP=1 一起用；執行時要多給第 6 個參數 ACT 倍率（scripts/run.sh 的 MAG）
+#   ACT_STRESS=1  大讀或大寫累積落後超過 10 秒時中止（須 ACT=1，預設關閉）       -> _ACT_STRESS
 #   RING=<n>  CHIP_BUFFER_SIZE（預設 2048）                                     -> _R<n>
 #   BPMAG=<n> BACK_PRESSUER_BUF_MAG（預設 128）                                 -> _M<n>
 #   DBG=1     DBG_STALL_COUNTERS + DBG_BUFFER_STATS（只有計數，不改行為）       -> _DBG
@@ -26,7 +27,7 @@
 #
 # 產出：
 #   bin/MQSim_BASE   Baseline: erase 不可被打斷
-#   bin/MQSim_ES     ES (Wu FAST'12)：從任意點 suspend/resume, 有 100us 懲罰
+#   bin/MQSim_ES     ES (Wu FAST'12)：保留 erase 進度，觸發 suspend 的 read 多付 100us
 #   bin/MQSim_IES    I-ES: 立刻中止目前的 erase step，resume 時重做該 step
 #   bin/MQSim_DES    D-ES / T-ES: 執行時第 5 個參數 0 = D-ES, 64 = T-ES(N=64ms)
 #   bin/MQSim_IDEAL  Ideal-ES: 任意點 suspend/resume, 懲罰為 0
@@ -76,6 +77,16 @@ if [ "$ACT" = "1" ]; then
   if [ "$MP" = "1" ]; then echo "!! ACT=1 不能和 MP=1 一起用" >&2; exit 1; fi
   ACT_VAL=true; SUFFIX="${SUFFIX}_ACT"
 else ACT_VAL=false; fi
+ACT_STRESS=${ACT_STRESS:-0}
+case "$ACT_STRESS" in
+  0) ACT_STRESS_VAL=false ;;
+  1)
+    if [ "$ACT" != "1" ]; then echo "!! ACT_STRESS=1 必須和 ACT=1 一起用" >&2; exit 1; fi
+    ACT_STRESS_VAL=true
+    SUFFIX="${SUFFIX}_STRESS"
+    ;;
+  *) echo "!! ACT_STRESS 必須是 0 或 1" >&2; exit 1 ;;
+esac
 TAG=${TAG:-}                                     # 非空時檔名最後加 _<TAG>（用新檔名，避免覆蓋既有 binary）
 DBG=${DBG:-0}                                    # 1 = 開啟 DBG_STALL_COUNTERS 和 DBG_BUFFER_STATS（只有計數，不改行為），檔名加 _DBG
 if [ "$DBG" = "1" ]; then DBG_VAL=true; SUFFIX="${SUFFIX}_DBG"; else DBG_VAL=false; fi
@@ -86,6 +97,8 @@ DEFS=src/sim/Sim_Defs.h
 # 備份 Sim_Defs.h 結束時還原
 cp "$DEFS" "$DEFS.bak"
 trap 'mv "$DEFS.bak" "$DEFS"; echo ">> Sim_Defs.h 已還原"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 mkdir -p bin
 
@@ -139,14 +152,14 @@ build() {
   set_macro FIX_USER_READ_PRIORITY "$FIXU_VAL"
   set_num   CHIP_BUFFER_SIZE       "$RING"
   set_num   BACK_PRESSUER_BUF_MAG  "$BPMAG"
-  # ACT_SIMULATION 由 ACT 控制，MULTI_PROCESS_IO_GEN 由 MP 控制；ACT_STRESS_CHECK_ENABLE 維持作者的 false
   set_macro ACT_SIMULATION       "$ACT_VAL"
+  set_macro ACT_STRESS_CHECK_ENABLE "$ACT_STRESS_VAL"
   set_macro MULTI_PROCESS_IO_GEN "$MP_VAL"
   # trace workload（Fig 6 TPC-C）的 preconditioning 需要；Fig 4 本來就是 RANDOM_UNIFORM，沒有影響
   set_macro SET_PRECONDION_TO_UNIFORM_RND true
 
   # 印出目前設定，方便確認
-  grep -E "#define (ERS_CANCEL_ENABLE|ERS_CANCEL_TO_ENABLE|ERS_DEFER_SUS_ENABLE|ERS_TO_BY_ERASE_AGE|ERS_IDEAL_SUS_ENABLE|ERS_SUS_FAST12|ERS_FAST12_RESUME_PENALTY|FIX_CHIP_BUFFER_MERGE|FIX_PARTIAL_READ_CHECK|DBG_STALL_COUNTERS|DBG_BUFFER_STATS|FIX_BARRIER_WRITE_REDISPATCH|FIX_BARRIER_READ_REDISPATCH|FIX_GC_RESUME_SUBMIT_ERASE|FIX_OVERFULL_RESUME_BARRIER|FIX_USER_READ_PRIORITY|CHIP_BUFFER_SIZE|BACK_PRESSUER_BUF_MAG|ACT_SIMULATION|MULTI_PROCESS_IO_GEN|SET_PRECONDION_TO_UNIFORM_RND)[[:space:]]" "$DEFS"
+  grep -E "#define (ERS_CANCEL_ENABLE|ERS_CANCEL_TO_ENABLE|ERS_DEFER_SUS_ENABLE|ERS_TO_BY_ERASE_AGE|ERS_IDEAL_SUS_ENABLE|ERS_SUS_FAST12|ERS_FAST12_RESUME_PENALTY|FIX_CHIP_BUFFER_MERGE|FIX_PARTIAL_READ_CHECK|DBG_STALL_COUNTERS|DBG_BUFFER_STATS|FIX_BARRIER_WRITE_REDISPATCH|FIX_BARRIER_READ_REDISPATCH|FIX_GC_RESUME_SUBMIT_ERASE|FIX_OVERFULL_RESUME_BARRIER|FIX_USER_READ_PRIORITY|CHIP_BUFFER_SIZE|BACK_PRESSUER_BUF_MAG|ACT_SIMULATION|ACT_STRESS_CHECK_ENABLE|MULTI_PROCESS_IO_GEN|SET_PRECONDION_TO_UNIFORM_RND)[[:space:]]" "$DEFS"
 
   make clean > /dev/null
   if ! make -j3 > "bin/build_${out}.log" 2>&1; then
