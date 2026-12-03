@@ -2,6 +2,7 @@
 #include "../ssd/Host_Interface_Defs.h"
 #include "../sim/Engine.h"
 #include "../sim/Dbg_Buffer_Stats.h"
+#include "../sim/Dbg_GC_Timeline.h"
 
 extern bool gnStartPrint;
 
@@ -138,8 +139,10 @@ namespace Host_Components
 		if (enabled_logging)
 		{
 			log_file.open(logging_file_path, std::ofstream::out);
+#if (!DBG_NO_REQ_LOG)
 			read_log_file.open( logging_file_path + "_read", std::ofstream::out);
 			write_log_file.open( logging_file_path + "_write", std::ofstream::out);
+#endif
 		}
 		log_file << "SimulationTime(us)\t" << "ReponseTime(us)\t" << "EndToEndDelay(us)"<< std::endl;
 //		read_log_file  << "Delay(us)\t" << std::endl;
@@ -321,7 +324,13 @@ namespace Host_Components
 
 //			read_log_file << request->Arrival_time << " " << (Simulator->Time()) << "  " << (request_delay / SIM_TIME_TO_MICROSECONDS_COEFF) << " " << request->LBA_count << std::endl;
 //			read_log_file << (Simulator->Time() / SIM_TIME_TO_MICROSECONDS_COEFF)<< "  " << (request_delay / SIM_TIME_TO_MICROSECONDS_COEFF) << "  " << request->LBA_count << std::endl;
+#if (!DBG_NO_REQ_LOG)
 			read_log_file << (Simulator->Time() / SIM_TIME_TO_MICROSECONDS_COEFF)<< "  " << (request_delay / SIM_TIME_TO_MICROSECONDS_COEFF) << "  " << request->LBA_count << " " << request->Start_LBA << " " << request->Arrival_time << " " << request->Enqueue_time<< std::endl;
+#endif
+#if (DBG_GC_TIMELINE)
+			gGcwHostReadReqs++;
+			gGcwHostReadSectors += request->LBA_count;
+#endif
 
 
 
@@ -353,7 +362,13 @@ namespace Host_Components
 //			write_log_file << STAT_serviced_read_request_count << "\t" << (request_delay / SIM_TIME_TO_MICROSECONDS_COEFF) << "\t" << request->Start_LBA << "\t" << request->LBA_count << std::endl;
 //			write_log_file << request->Arrival_time << " " << (Simulator->Time()) << "  " << (request_delay / SIM_TIME_TO_MICROSECONDS_COEFF) << " " <<	request->LBA_count << std::endl;
 // 			write_log_file <<(Simulator->Time() / SIM_TIME_TO_MICROSECONDS_COEFF)<< "  " << (request_delay / SIM_TIME_TO_MICROSECONDS_COEFF) << "  " << request->LBA_count << std::endl;
+#if (!DBG_NO_REQ_LOG)
 			write_log_file <<(Simulator->Time() / SIM_TIME_TO_MICROSECONDS_COEFF)<< "  " << (request_delay / SIM_TIME_TO_MICROSECONDS_COEFF) << "  " << request->LBA_count << " " << request->Start_LBA << " " << request->Arrival_time << " " << request->Enqueue_time<< std::endl;
+#endif
+#if (DBG_GC_TIMELINE)
+			gGcwHostWriteReqs++;
+			gGcwHostWriteSectors += request->LBA_count;
+#endif
 #if (DBG_BUFFER_STATS)
 			{
 				//arrival enqueue init data_arrived last_dram_submit last_dram_start device_done host_done sectors ring_rejects (ns)
@@ -372,6 +387,11 @@ namespace Host_Components
 
 		}
 
+#if (DBG_GC_TIMELINE)
+		gGcwHostLatSum += device_response_time;
+		gGcwHostLat[Gcw_lat_bin(device_response_time)]++;
+		GCW_WINDOW_CHECK();
+#endif
 		delete request;
 
 		nvme_queue_pair.Submission_queue_head = cqe->SQ_Head;

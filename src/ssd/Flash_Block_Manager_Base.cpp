@@ -1,4 +1,5 @@
 #include "Flash_Block_Manager.h"
+#include "../sim/Dbg_GC_Timeline.h"
 
 
 namespace SSD_Components
@@ -102,6 +103,12 @@ namespace SSD_Components
 		Stream_id = NO_STREAM;
 		Holds_mapping_data = false;
 		Erase_transaction = NULL;
+#if (DBG_GC_TIMELINE)
+		gGcwErasedBlocks++;
+		if (Dbg_precond)
+			gGcwErasedPrecondBlocks++;
+		Dbg_precond = false;
+#endif
 	}
 
 	Block_Pool_Slot_Type* PlaneBookKeepingType::Get_a_free_block(stream_id_type stream_id, bool for_mapping_data)

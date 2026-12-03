@@ -1,4 +1,5 @@
 #include "TSU_OutofOrder.h"
+#include "../sim/Dbg_GC_Timeline.h"
 #include <assert.h>
 
 extern bool gnStartPrint;
@@ -662,6 +663,9 @@ namespace SSD_Components
 		{
 			transaction_dispatch_slots.clear();
 			planeVector = 0;
+#if (DBG_GC_TIMELINE)
+			size_t gcw_queued = sourceQueue1->size() + (sourceQueue2 != NULL ? sourceQueue2->size() : 0);
+#endif
 
 			for (Flash_Transaction_Queue::iterator it = sourceQueue1->begin(); it != sourceQueue1->end(); )
 			{
@@ -675,7 +679,15 @@ namespace SSD_Components
 						sourceQueue1->remove(it++);
 						continue;
 					}
+#if (DBG_GC_TIMELINE)
+					gGcwTsuSkipPage++;
+#endif
 				}
+#if (DBG_GC_TIMELINE)
+				else if (((NVM_Transaction_Flash_WR*)*it)->RelatedRead != NULL) gGcwTsuSkipRelatedRead++;
+				else if ((*it)->Address.DieID != dieID) gGcwTsuSkipDie++;
+				else gGcwTsuSkipPlane++;
+#endif
 				it++;
 			}
 
@@ -692,10 +704,27 @@ namespace SSD_Components
 							sourceQueue2->remove(it++);
 							continue;
 						}
+#if (DBG_GC_TIMELINE)
+						gGcwTsuSkipPage++;
+#endif
 					}
+#if (DBG_GC_TIMELINE)
+					else if (((NVM_Transaction_Flash_WR*)*it)->RelatedRead != NULL) gGcwTsuSkipRelatedRead++;
+					else if ((*it)->Address.DieID != dieID) gGcwTsuSkipDie++;
+					else gGcwTsuSkipPlane++;
+#endif
 					it++;
 				}
 
+#if (DBG_GC_TIMELINE)
+			if (transaction_dispatch_slots.size() > 0)
+			{
+				gGcwTsuWriteCmds++;
+				gGcwTsuQueued += gcw_queued;
+				if (gcw_queued < plane_no_per_die)
+					gGcwTsuQueuedBelowPlanes++;
+			}
+#endif
 			if (transaction_dispatch_slots.size() > 0)
 				_NVMController->Send_command_to_chip(transaction_dispatch_slots);
 			transaction_dispatch_slots.clear();

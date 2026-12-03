@@ -504,3 +504,171 @@ void Dbg_gc_report() { SSD_Components::GC_and_WL_Unit_Base::Dbg_gc_report(); }
 void Dbg_window_report() { gDbgNextWindow += DBG_WINDOW_NS; SSD_Components::GC_and_WL_Unit_Base::Dbg_window(false); }
 void Dbg_window_final() { SSD_Components::GC_and_WL_Unit_Base::Dbg_window(true); }
 #endif
+
+#if (DBG_GC_TIMELINE)
+#include <iostream>
+#include <algorithm>
+#include "../sim/Dbg_GC_Timeline.h"
+
+size_t gGcwProgCmd[GCW_SRC_CLASSES][GCW_MAX_PLANES + 1] = {};
+size_t gGcwProgPagesIssued[3] = {};
+size_t gGcwProgPagesDone[3] = {};
+size_t gGcwTsuWriteCmds = 0, gGcwTsuQueued = 0, gGcwTsuQueuedBelowPlanes = 0;
+size_t gGcwTsuSkipPage = 0, gGcwTsuSkipPlane = 0, gGcwTsuSkipRelatedRead = 0, gGcwTsuSkipDie = 0;
+size_t gGcwPrecondLpas = 0, gGcwFirstWrites = 0;
+size_t gGcwVictims[2][GCW_VALID_BINS] = {};
+size_t gGcwVictimValidSum[2] = {};
+size_t gGcwErasedBlocks = 0, gGcwErasedPrecondBlocks = 0;
+size_t gGcwHostWriteReqs = 0, gGcwHostWriteSectors = 0, gGcwHostReadReqs = 0, gGcwHostReadSectors = 0;
+long double gGcwHostLatSum = 0;
+size_t gGcwHostLat[GCW_LAT_BINS] = {};
+sim_time_type gGcwNextWindow = 0;//the first host completion prints the initial state (right after preconditioning), then every 60 s
+
+namespace SSD_Components
+{
+	static void gcw_print_array(const char* name, const size_t* a, size_t n)
+	{
+		std::cout << " " << name << " ";
+		for (size_t i = 0; i < n; i++)
+			std::cout << (i ? "," : "") << a[i];
+	}
+
+	//Line 1 (GCW / GCW_FINAL): cumulative counters and a snapshot of the page/block states (all values are raw counts).
+	//Line 2 (GCW_SUM / GCW_SUM_FINAL): values derived for the window since the previous report (rates per simulated second).
+	void GC_and_WL_Unit_Base::Gcw_window(bool final)
+	{
+		GC_and_WL_Unit_Base* u = _my_instance;
+		Flash_Block_Manager_Base* bm = u->block_manager;
+		const unsigned int ppb = u->pages_no_per_block;
+
+		//Snapshot of page and block states
+		unsigned long long valid = 0, invalid = 0, free_pages = 0, total = 0;
+		size_t fb_min = (size_t)-1, fb_sum = 0, planes = 0, ongoing_gc = 0, bad_plane_counters = 0, bad_block_sums = 0;
+		size_t precond_blocks = 0, precond_valid = 0, erased_blocks = 0, partial_blocks = 0;
+		size_t full_hist[2][GCW_VALID_BINS] = {};
+		size_t chips = 0, wf_aligned_chips = 0, wf_spread_sum = 0, wf_spread_max = 0;
+		for (unsigned int ch = 0; ch < u->channel_count; ch++)
+			for (unsigned int cp = 0; cp < u->chip_no_per_channel; cp++)
+				for (unsigned int d = 0; d < u->die_no_per_chip; d++)
+				{
+					std::vector<unsigned int> wf;//user write frontier page index of each plane of this die
+					for (unsigned int pl = 0; pl < u->plane_no_per_die; pl++)
+					{
+						PlaneBookKeepingType* p = &(bm->plane_manager[ch][cp][d][pl]);
+						valid += p->Valid_pages_count; invalid += p->Invalid_pages_count; free_pages += p->Free_pages_count; total += p->Total_pages_count;
+						if (p->Total_pages_count != p->Free_pages_count + p->Valid_pages_count + p->Invalid_pages_count)
+							bad_plane_counters++;
+						size_t fb = p->Free_block_pool.size(); fb_sum += fb; planes++; if (fb < fb_min) fb_min = fb;
+						ongoing_gc += p->Ongoing_erase_operations.size();
+						unsigned long long bv = 0, bi = 0, bf = 0;
+						for (unsigned int b = 0; b < u->block_no_per_plane; b++)
+						{
+							Block_Pool_Slot_Type* blk = &p->Blocks[b];
+							unsigned int w = blk->Current_page_write_index, v = w - blk->Invalid_page_count;
+							bv += v; bi += blk->Invalid_page_count; bf += ppb - w;
+							if (blk->Dbg_precond) { precond_blocks++; precond_valid += v; }
+							if (w == 0) erased_blocks++;
+							else if (w == ppb) full_hist[blk->Dbg_precond ? 1 : 0][Gcw_valid_bin(v)]++;
+							else partial_blocks++;
+						}
+						if (bv != p->Valid_pages_count || bi != p->Invalid_pages_count || bf != p->Free_pages_count)
+							bad_block_sums++;
+						wf.push_back(p->Data_wf[0]->Current_page_write_index);
+					}
+					//smallest circular arc (mod pages per block) that covers the frontier indices of all planes; 0 = all equal
+					std::sort(wf.begin(), wf.end());
+					unsigned int max_gap = wf.front() + ppb - wf.back();
+					for (size_t i = 1; i < wf.size(); i++)
+						max_gap = std::max(max_gap, wf[i] - wf[i - 1]);
+					unsigned int spread = ppb - max_gap;
+					chips++; wf_spread_sum += spread; wf_spread_max = std::max(wf_spread_max, (size_t)spread);
+					if (spread == 0) wf_aligned_chips++;
+				}
+		const unsigned long long logical_pages = u->address_mapping_unit->Get_logical_pages_count(0);
+		size_t prog_cmds_gcw = 0, prog_pages_cmd = 0;
+		for (int c = 0; c < GCW_SRC_CLASSES; c++)
+			for (int n = 1; n <= GCW_MAX_PLANES; n++) { prog_cmds_gcw += gGcwProgCmd[c][n]; prog_pages_cmd += gGcwProgCmd[c][n] * n; }
+
+		std::cout << (final ? "GCW_FINAL" : "GCW") << " t_ns " << Simulator->Time()
+			<< " host_wr_reqs " << gGcwHostWriteReqs << " host_wr_sectors " << gGcwHostWriteSectors
+			<< " host_rd_reqs " << gGcwHostReadReqs << " host_rd_sectors " << gGcwHostReadSectors
+			<< " host_lat_sum_ns " << (double)gGcwHostLatSum;
+		gcw_print_array("host_lat_log2us_hist", gGcwHostLat, GCW_LAT_BINS);
+		std::cout << " prog_issued_user " << gGcwProgPagesIssued[GCW_SRC_USER] << " prog_issued_gc " << gGcwProgPagesIssued[GCW_SRC_GC]
+			<< " prog_issued_cache " << gGcwProgPagesIssued[GCW_SRC_CACHE]
+			<< " prog_done_user " << gGcwProgPagesDone[GCW_SRC_USER] << " prog_done_gc " << gGcwProgPagesDone[GCW_SRC_GC]
+			<< " prog_done_cache " << gGcwProgPagesDone[GCW_SRC_CACHE];
+		gcw_print_array("prog_cmd_user_by_pages", gGcwProgCmd[GCW_SRC_USER] + 1, GCW_MAX_PLANES);
+		gcw_print_array("prog_cmd_gc_by_pages", gGcwProgCmd[GCW_SRC_GC] + 1, GCW_MAX_PLANES);
+		gcw_print_array("prog_cmd_cache_by_pages", gGcwProgCmd[GCW_SRC_CACHE] + 1, GCW_MAX_PLANES);
+		gcw_print_array("prog_cmd_mixed_by_pages", gGcwProgCmd[GCW_SRC_MIXED] + 1, GCW_MAX_PLANES);
+		std::cout << " stats_prog_cmd " << Stats::IssuedProgramCMD << " stats_mp_prog_cmd " << Stats::IssuedMultiplaneProgramCMD
+			<< " stats_erase_cmd " << Stats::IssuedEraseCMD << " stats_mp_erase_cmd " << Stats::IssuedMultiplaneEraseCMD
+			<< " stats_gc_exec " << Stats::Total_gc_executions
+			<< " tsu_write_cmds " << gGcwTsuWriteCmds << " tsu_queued_sum " << gGcwTsuQueued << " tsu_queued_below_planes " << gGcwTsuQueuedBelowPlanes
+			<< " tsu_skip_page " << gGcwTsuSkipPage << " tsu_skip_plane " << gGcwTsuSkipPlane
+			<< " tsu_skip_related_read " << gGcwTsuSkipRelatedRead << " tsu_skip_die " << gGcwTsuSkipDie
+			<< " logical_pages " << logical_pages << " precond_lpas " << gGcwPrecondLpas << " first_writes " << gGcwFirstWrites
+			<< " valid_pages " << valid << " invalid_pages " << invalid << " free_pages " << free_pages << " total_pages " << total
+			<< " erased_blocks " << erased_blocks << " partial_blocks " << partial_blocks
+			<< " free_pool_min " << fb_min << " free_pool_sum " << fb_sum << " planes " << planes << " ongoing_gc " << ongoing_gc
+			<< " precond_blocks " << precond_blocks << " precond_valid_pages " << precond_valid;
+		gcw_print_array("full_blocks_run_by_valid32", full_hist[0], GCW_VALID_BINS);
+		gcw_print_array("full_blocks_precond_by_valid32", full_hist[1], GCW_VALID_BINS);
+		gcw_print_array("victims_run_by_valid32", gGcwVictims[0], GCW_VALID_BINS);
+		gcw_print_array("victims_precond_by_valid32", gGcwVictims[1], GCW_VALID_BINS);
+		std::cout << " victim_valid_sum_run " << gGcwVictimValidSum[0] << " victim_valid_sum_precond " << gGcwVictimValidSum[1]
+			<< " erase_calls " << gGcwErasedBlocks << " erase_calls_precond " << gGcwErasedPrecondBlocks
+			<< " wf_chips " << chips << " wf_aligned_chips " << wf_aligned_chips << " wf_spread_sum " << wf_spread_sum << " wf_spread_max " << wf_spread_max
+			<< " check_bad_plane_counters " << bad_plane_counters << " check_bad_block_sums " << bad_block_sums
+			<< " check_prog_cmds " << prog_cmds_gcw << " check_prog_pages_in_cmds " << prog_pages_cmd << std::endl;
+
+		//Per-window derived values
+		static sim_time_type p_t = 0;
+		static size_t p_reqs = 0, p_wr_sectors = 0, p_iss[3] = {}, p_done[3] = {}, p_cmds = 0, p_vict[2] = {}, p_vsum[2] = {}, p_erase = 0;
+		static long double p_lat = 0;
+		const double dt = (double)(Simulator->Time() - p_t) / 1e9;
+		const size_t reqs = gGcwHostWriteReqs + gGcwHostReadReqs;
+		size_t vict[2] = { 0, 0 };
+		for (int o = 0; o < 2; o++) for (int b = 0; b < GCW_VALID_BINS; b++) vict[o] += gGcwVictims[o][b];
+		const double d_iss_u = (double)(gGcwProgPagesIssued[GCW_SRC_USER] - p_iss[GCW_SRC_USER]), d_iss_g = (double)(gGcwProgPagesIssued[GCW_SRC_GC] - p_iss[GCW_SRC_GC]),
+			d_iss_c = (double)(gGcwProgPagesIssued[GCW_SRC_CACHE] - p_iss[GCW_SRC_CACHE]);
+		const double d_done_u = (double)(gGcwProgPagesDone[GCW_SRC_USER] - p_done[GCW_SRC_USER]), d_done_g = (double)(gGcwProgPagesDone[GCW_SRC_GC] - p_done[GCW_SRC_GC]),
+			d_done_c = (double)(gGcwProgPagesDone[GCW_SRC_CACHE] - p_done[GCW_SRC_CACHE]);
+		const double d_host_pages = (double)(gGcwHostWriteSectors - p_wr_sectors) / u->sector_no_per_page;
+		const double cum_done = (double)(gGcwProgPagesDone[0] + gGcwProgPagesDone[1] + gGcwProgPagesDone[2]);
+		const double cum_done_uc = (double)(gGcwProgPagesDone[GCW_SRC_USER] + gGcwProgPagesDone[GCW_SRC_CACHE]);
+		const double cum_host_pages = (double)gGcwHostWriteSectors / u->sector_no_per_page;
+		std::cout << (final ? "GCW_SUM_FINAL" : "GCW_SUM") << " t_s " << (double)Simulator->Time() / 1e9 << " window_s " << dt
+			<< " host_iops " << (dt > 0 ? (reqs - p_reqs) / dt : 0)
+			<< " host_lat_avg_us " << (reqs > p_reqs ? (double)((gGcwHostLatSum - p_lat) / (reqs - p_reqs)) / 1000 : 0)
+			<< " host_wr_pages_cum " << cum_host_pages << " dw_host " << cum_host_pages / logical_pages
+			<< " dw_nand " << cum_done / logical_pages
+			<< " occupancy " << (double)(gGcwPrecondLpas + gGcwFirstWrites) / logical_pages
+			<< " valid_frac_phys " << (double)valid / total
+			<< " wa_issued " << (d_iss_u + d_iss_c > 0 ? (d_iss_u + d_iss_c + d_iss_g) / (d_iss_u + d_iss_c) : 0)
+			<< " wa_done " << (d_done_u + d_done_c > 0 ? (d_done_u + d_done_c + d_done_g) / (d_done_u + d_done_c) : 0)
+			<< " wa_host " << (d_host_pages > 0 ? (d_done_u + d_done_c + d_done_g) / d_host_pages : 0)
+			<< " wa_done_cum " << (cum_done_uc > 0 ? cum_done / cum_done_uc : 0)
+			<< " prog_pages_done_per_s " << (dt > 0 ? (d_done_u + d_done_g + d_done_c) / dt : 0)
+			<< " prog_cmds_per_s " << (dt > 0 ? (prog_cmds_gcw - p_cmds) / dt : 0)
+			<< " pages_per_prog_cmd " << (prog_cmds_gcw > p_cmds ? (d_iss_u + d_iss_g + d_iss_c) / (prog_cmds_gcw - p_cmds) : 0)
+			<< " victims_run " << vict[0] - p_vict[0] << " victims_precond " << vict[1] - p_vict[1]
+			<< " victim_valid_avg_run " << (vict[0] > p_vict[0] ? (double)(gGcwVictimValidSum[0] - p_vsum[0]) / (vict[0] - p_vict[0]) : 0)
+			<< " victim_valid_avg_precond " << (vict[1] > p_vict[1] ? (double)(gGcwVictimValidSum[1] - p_vsum[1]) / (vict[1] - p_vict[1]) : 0)
+			<< " erases " << gGcwErasedBlocks - p_erase
+			<< " precond_blocks " << precond_blocks << " free_pool_avg " << (double)fb_sum / planes
+			<< " wf_aligned_chips " << wf_aligned_chips << "/" << chips << std::endl;
+		p_t = Simulator->Time(); p_reqs = reqs; p_wr_sectors = gGcwHostWriteSectors; p_lat = gGcwHostLatSum; p_cmds = prog_cmds_gcw; p_erase = gGcwErasedBlocks;
+		for (int s = 0; s < 3; s++) { p_iss[s] = gGcwProgPagesIssued[s]; p_done[s] = gGcwProgPagesDone[s]; }
+		for (int o = 0; o < 2; o++) { p_vict[o] = vict[o]; p_vsum[o] = gGcwVictimValidSum[o]; }
+	}
+}
+
+void Gcw_window_report()
+{
+	gGcwNextWindow = (Simulator->Time() / GCW_WINDOW_NS + 1) * GCW_WINDOW_NS;//next boundary (a long gap without host completions yields one longer window)
+	SSD_Components::GC_and_WL_Unit_Base::Gcw_window(false);
+}
+void Gcw_window_final() { SSD_Components::GC_and_WL_Unit_Base::Gcw_window(true); }
+#endif

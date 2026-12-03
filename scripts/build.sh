@@ -5,17 +5,21 @@
 # 用法：
 #   bash scripts/build.sh                              # 全部編
 #   ONLY="TESE" bash scripts/build.sh                  # 只編指定的方案（空白分隔）
-#   FIXALL=1 DBG=1 ONLY="BASE" bash scripts/build.sh   # 全部 bug 修正 + 診斷計數 -> bin/MQSim_BASE_FIXALL_DBG
+#   FIXALL=1 ONLY="IES" bash scripts/build.sh          # 全部 bug 修正 -> bin/MQSim_IES_FIXALL
+#   FIXALL=1 OPTS=1 ONLY="IES DES" bash scripts/build.sh   # 全部 bug 修正 + 加速 -> bin/MQSim_IES_FIXALL_OPTS
 #
-# 選項（環境變數），非預設值會加在檔名後面，不會覆蓋既有 binary：
+# 選項（環境變數），非預設值會加在檔名後面；同名 binary 已存在時跳過，不會覆蓋：
 #   FIX=1     FIX_CHIP_BUFFER_MERGE + FIX_PARTIAL_READ_CHECK（未對齊存取）       -> _FIX
 #   FIXW=1    FIX_BARRIER_WRITE_REDISPATCH（被 GC barrier 擋下的 write 重新送出）-> _FIXW
 #   FIXR=1    FIX_BARRIER_READ_REDISPATCH（被 GC barrier 擋下的 read 重新送出）  -> _FIXR
 #   FIXG=1    FIX_GC_RESUME_SUBMIT_ERASE（延後的 GC 重啟時送出 erase）           -> _FIXG
-#   FIXALL=1  以上四個全開                                                      -> _FIXALL
 #   FIXO=1    FIX_OVERFULL_RESUME_BARRIER（空間不足而暫停的 write 恢復時檢查 GC 鎖）-> _FIXO
-#             必須和 FIXW=1（或 FIXALL=1）一起用；FIXALL 不包含它
-#   FIXU=1    FIX_USER_READ_PRIORITY（host read 排在 partial write 的 update read 前面）-> _FIXU；FIXALL 不包含它
+#             必須和 FIXW=1 一起用
+#   FIXU=1    FIX_USER_READ_PRIORITY（host read 排在 partial write 的 update read 前面）-> _FIXU
+#   FIXL=1    FIX_DESTAGE_LIST_LEAK（write_to_destage_buffer 沒用到的 list 要釋放，不改行為）-> _FIXL
+#   FIXALL=1  全部 bug 修正：FIX、FIXW、FIXR、FIXG、FIXO、FIXU、FIXL     -> _FIXALL
+#             不含 OPTS、MP、ACT、DBG（這些要另外指定）
+#   OPTS=1    OPT_DESTAGE_SKIP_BLOCKED（跳過被 chip buffer 擋住、不可能前進的等待 write，只加速，結果應完全相同）-> _OPTS
 #   MP=1      MULTI_PROCESS_IO_GEN（QD 的每個位置固定是 read 或 write，模擬多個 thread；Fig 3 用）-> _MP
 #   ACT=1     ACT_SIMULATION（作者的 ACT 產生器：QD3 = 128KB read、128KB write、1.5KB read 三個 thread；Fig 5 用）-> _ACT
 #             不能和 MP=1 一起用；執行時要多給第 6 個參數 ACT 倍率（scripts/run.sh 的 MAG）
@@ -23,6 +27,9 @@
 #   RING=<n>  CHIP_BUFFER_SIZE（預設 2048）                                     -> _R<n>
 #   BPMAG=<n> BACK_PRESSUER_BUF_MAG（預設 128）                                 -> _M<n>
 #   DBG=1     DBG_STALL_COUNTERS + DBG_BUFFER_STATS（只有計數，不改行為）       -> _DBG
+#   GCW=1     DBG_GC_TIMELINE（每 60 秒印 GC/WA 時間序列：program 指令組成、occupancy、page/block 狀態、
+#             victim 分布、WA；只有計數，不改行為）                              -> _GCW
+#   NRL=1     DBG_NO_REQ_LOG（不寫 per-request 的 .log_read/.log_write，保留週期性的 .log；不改行為）-> _NRL
 #   TAG=<s>   檔名最後加 _<s>
 #
 # 產出：
@@ -44,8 +51,8 @@ set -euo pipefail
 # 切到 repo 根目錄（不管腳本放在哪一層）
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 ONLY=${ONLY:-}
-FIXALL=${FIXALL:-0}                              # 1 = 開啟全部 5 個修正（FIX、FIXW、FIXR、FIXG），檔名的修正部分改寫成 _FIXALL
-if [ "$FIXALL" = "1" ]; then FIX=1; FIXW=1; FIXR=1; FIXG=1; fi
+FIXALL=${FIXALL:-0}                              # 1 = 開啟全部 bug 修正（FIX、FIXW、FIXR、FIXG、FIXO、FIXU、FIXL）；不含 OPTS、MP、ACT、DBG
+if [ "$FIXALL" = "1" ]; then FIX=1; FIXW=1; FIXR=1; FIXG=1; FIXO=1; FIXU=1; FIXL=1; fi
 FIX=${FIX:-0}                                    # 1 = 開啟 FIX_CHIP_BUFFER_MERGE 和 FIX_PARTIAL_READ_CHECK
 if [ "$FIX" = "1" ]; then FIX_VAL=true; SUFFIX=_FIX; else FIX_VAL=false; SUFFIX=; fi
 FIXW=${FIXW:-0}                                  # 1 = 開啟 FIX_BARRIER_WRITE_REDISPATCH（被 GC barrier 擋下的 write 解鎖後重新送出），檔名加 _FIXW
@@ -54,7 +61,6 @@ FIXR=${FIXR:-0}                                  # 1 = 開啟 FIX_BARRIER_READ_R
 if [ "$FIXR" = "1" ]; then FIXR_VAL=true; SUFFIX="${SUFFIX}_FIXR"; else FIXR_VAL=false; fi
 FIXG=${FIXG:-0}                                  # 1 = 開啟 FIX_GC_RESUME_SUBMIT_ERASE（延後的 GC 重啟時送出 erase），檔名加 _FIXG
 if [ "$FIXG" = "1" ]; then FIXG_VAL=true; SUFFIX="${SUFFIX}_FIXG"; else FIXG_VAL=false; fi
-if [ "$FIXALL" = "1" ]; then SUFFIX="${SUFFIX/_FIX_FIXW_FIXR_FIXG/_FIXALL}"; fi
 FIXO=${FIXO:-0}                                  # 1 = 開啟 FIX_OVERFULL_RESUME_BARRIER，檔名加 _FIXO（需要 FIXW）
 if [ "$FIXO" = "1" ]; then
   if [ "$FIXW" != "1" ]; then echo "!! FIXO=1 必須和 FIXW=1（或 FIXALL=1）一起用" >&2; exit 1; fi
@@ -70,6 +76,15 @@ if [ "$BPMAG" -lt 1 ]; then echo "!! BPMAG 必須 >= 1" >&2; exit 1; fi
 if [ "$BPMAG" != "128" ]; then SUFFIX="${SUFFIX}_M${BPMAG}"; fi
 FIXU=${FIXU:-0}                                  # 1 = 開啟 FIX_USER_READ_PRIORITY，檔名加 _FIXU
 if [ "$FIXU" = "1" ]; then FIXU_VAL=true; SUFFIX="${SUFFIX}_FIXU"; else FIXU_VAL=false; fi
+FIXL=${FIXL:-0}                                  # 1 = 開啟 FIX_DESTAGE_LIST_LEAK，檔名加 _FIXL
+if [ "$FIXL" = "1" ]; then FIXL_VAL=true; SUFFIX="${SUFFIX}_FIXL"; else FIXL_VAL=false; fi
+# FIXALL=1 時，修正的部分只寫 _FIXALL（中間的 _R<n>、_M<n> 保留），例如 _FIX_FIXW_FIXR_FIXG_FIXO_R16_FIXU_FIXL -> _FIXALL_R16
+if [ "$FIXALL" = "1" ]; then
+  rest="${SUFFIX#_FIX_FIXW_FIXR_FIXG_FIXO}"
+  SUFFIX="_FIXALL${rest%_FIXU_FIXL}"
+fi
+OPTS=${OPTS:-0}                                  # 1 = 開啟 OPT_DESTAGE_SKIP_BLOCKED，檔名加 _OPTS
+if [ "$OPTS" = "1" ]; then OPTS_VAL=true; SUFFIX="${SUFFIX}_OPTS"; else OPTS_VAL=false; fi
 MP=${MP:-0}                                      # 1 = 開啟 MULTI_PROCESS_IO_GEN，檔名加 _MP
 if [ "$MP" = "1" ]; then MP_VAL=true; SUFFIX="${SUFFIX}_MP"; else MP_VAL=false; fi
 ACT=${ACT:-0}                                    # 1 = 開啟 ACT_SIMULATION，檔名加 _ACT（不能和 MP 一起用）
@@ -90,6 +105,10 @@ esac
 TAG=${TAG:-}                                     # 非空時檔名最後加 _<TAG>（用新檔名，避免覆蓋既有 binary）
 DBG=${DBG:-0}                                    # 1 = 開啟 DBG_STALL_COUNTERS 和 DBG_BUFFER_STATS（只有計數，不改行為），檔名加 _DBG
 if [ "$DBG" = "1" ]; then DBG_VAL=true; SUFFIX="${SUFFIX}_DBG"; else DBG_VAL=false; fi
+GCW=${GCW:-0}                                    # 1 = 開啟 DBG_GC_TIMELINE（只有計數，不改行為），檔名加 _GCW
+if [ "$GCW" = "1" ]; then GCW_VAL=true; SUFFIX="${SUFFIX}_GCW"; else GCW_VAL=false; fi
+NRL=${NRL:-0}                                    # 1 = 開啟 DBG_NO_REQ_LOG（不寫 per-request log），檔名加 _NRL
+if [ "$NRL" = "1" ]; then NRL_VAL=true; SUFFIX="${SUFFIX}_NRL"; else NRL_VAL=false; fi
 if [ -n "$TAG" ]; then SUFFIX="${SUFFIX}_${TAG}"; fi
 
 DEFS=src/sim/Sim_Defs.h
@@ -132,6 +151,11 @@ build() {
     return 0
   fi
   echo "=================================================="
+  # 不覆蓋既有 binary：同名的已經存在就跳過（要重編請先刪掉它，或加 TAG=<s> 用新檔名）
+  if [ -e "bin/MQSim_${out}" ]; then
+    echo ">> bin/MQSim_${out} 已存在，跳過（要重編請先刪掉它，或加 TAG=<s>）"
+    return 0
+  fi
   echo ">> 編譯 ${scheme}"
 
   set_macro ERS_CANCEL_ENABLE    "$2"
@@ -150,6 +174,10 @@ build() {
   set_macro FIX_GC_RESUME_SUBMIT_ERASE "$FIXG_VAL"
   set_macro FIX_OVERFULL_RESUME_BARRIER "$FIXO_VAL"
   set_macro FIX_USER_READ_PRIORITY "$FIXU_VAL"
+  set_macro FIX_DESTAGE_LIST_LEAK  "$FIXL_VAL"
+  set_macro OPT_DESTAGE_SKIP_BLOCKED "$OPTS_VAL"
+  set_macro DBG_GC_TIMELINE        "$GCW_VAL"
+  set_macro DBG_NO_REQ_LOG         "$NRL_VAL"
   set_num   CHIP_BUFFER_SIZE       "$RING"
   set_num   BACK_PRESSUER_BUF_MAG  "$BPMAG"
   set_macro ACT_SIMULATION       "$ACT_VAL"
@@ -159,7 +187,7 @@ build() {
   set_macro SET_PRECONDION_TO_UNIFORM_RND true
 
   # 印出目前設定，方便確認
-  grep -E "#define (ERS_CANCEL_ENABLE|ERS_CANCEL_TO_ENABLE|ERS_DEFER_SUS_ENABLE|ERS_TO_BY_ERASE_AGE|ERS_IDEAL_SUS_ENABLE|ERS_SUS_FAST12|ERS_FAST12_RESUME_PENALTY|FIX_CHIP_BUFFER_MERGE|FIX_PARTIAL_READ_CHECK|DBG_STALL_COUNTERS|DBG_BUFFER_STATS|FIX_BARRIER_WRITE_REDISPATCH|FIX_BARRIER_READ_REDISPATCH|FIX_GC_RESUME_SUBMIT_ERASE|FIX_OVERFULL_RESUME_BARRIER|FIX_USER_READ_PRIORITY|CHIP_BUFFER_SIZE|BACK_PRESSUER_BUF_MAG|ACT_SIMULATION|ACT_STRESS_CHECK_ENABLE|MULTI_PROCESS_IO_GEN|SET_PRECONDION_TO_UNIFORM_RND)[[:space:]]" "$DEFS"
+  grep -E "#define (ERS_CANCEL_ENABLE|ERS_CANCEL_TO_ENABLE|ERS_DEFER_SUS_ENABLE|ERS_TO_BY_ERASE_AGE|ERS_IDEAL_SUS_ENABLE|ERS_SUS_FAST12|ERS_FAST12_RESUME_PENALTY|FIX_CHIP_BUFFER_MERGE|FIX_PARTIAL_READ_CHECK|DBG_STALL_COUNTERS|DBG_BUFFER_STATS|FIX_BARRIER_WRITE_REDISPATCH|FIX_BARRIER_READ_REDISPATCH|FIX_GC_RESUME_SUBMIT_ERASE|FIX_OVERFULL_RESUME_BARRIER|FIX_USER_READ_PRIORITY|FIX_DESTAGE_LIST_LEAK|OPT_DESTAGE_SKIP_BLOCKED|DBG_GC_TIMELINE|DBG_NO_REQ_LOG|CHIP_BUFFER_SIZE|BACK_PRESSUER_BUF_MAG|ACT_SIMULATION|ACT_STRESS_CHECK_ENABLE|MULTI_PROCESS_IO_GEN|SET_PRECONDION_TO_UNIFORM_RND)[[:space:]]" "$DEFS"
 
   make clean > /dev/null
   if ! make -j3 > "bin/build_${out}.log" 2>&1; then

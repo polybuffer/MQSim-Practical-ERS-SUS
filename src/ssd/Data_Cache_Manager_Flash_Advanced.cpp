@@ -363,6 +363,33 @@ namespace SSD_Components
 	}
 
 
+#if (OPT_DESTAGE_SKIP_BLOCKED)
+	size_t Data_Cache_Manager_Flash_Advanced::destage_signature(User_Request* user_request)
+	{
+		size_t sig = 0;
+		for (auto tr : user_request->Transaction_list)
+		{
+			LPA_type lpa = ((NVM_Transaction_Flash_WR*)tr)->LPA;
+			sig += ring_pop_count[(lpa % n_channels) * n_chips_per_channel + (lpa / n_channels) % n_chips_per_channel];
+		}
+		return sig;
+	}
+
+	//true when write_to_destage_buffer(user_request) would not change anything
+	bool Data_Cache_Manager_Flash_Advanced::destage_skip(User_Request* user_request)
+	{
+		if (!user_request->Destage_blocked)
+			return false;
+		int queue_id = user_request->Stream_id;
+		if (shared_dram_request_queue)
+			queue_id = 0;
+		//step 3 of write_to_destage_buffer would flush something
+		if (!flush_order.empty() && back_pressure_buffer_max_depth > back_pressure_buffer_depth[queue_id] + n_planes_per_chip)
+			return false;
+		return destage_signature(user_request) == user_request->Destage_blocked_sig;
+	}
+#endif
+
 	void Data_Cache_Manager_Flash_Advanced::write_to_destage_buffer(User_Request* user_request)
 	{
 
@@ -375,6 +402,10 @@ namespace SSD_Components
 		auto it = user_request->Transaction_list.begin();
 
 		size_t nMediaIssuedSectorCount = 0;
+#if (OPT_DESTAGE_SKIP_BLOCKED)
+		const size_t opt_size_at_entry = user_request->Transaction_list.size();
+		size_t opt_blocked_sig = 0;
+#endif
 
 		int queue_id = user_request->Stream_id;
 		if (shared_dram_request_queue)
@@ -434,6 +465,9 @@ namespace SSD_Components
 					gnDbgRingRejectTr++;
 					if (user_request->Dbg_ring_rejects++ == 0) gnDbgRingBlockedReq++;
 #endif
+#if (OPT_DESTAGE_SKIP_BLOCKED)
+					opt_blocked_sig += ring_pop_count[target_chip_offset];
+#endif
 					it++;
 					continue;
 				}
@@ -487,6 +521,11 @@ namespace SSD_Components
 		}
 		
 
+#if (OPT_DESTAGE_SKIP_BLOCKED)
+		//no page was served from the cache, merged or inserted: every remaining page was rejected by a full ring
+		user_request->Destage_blocked = (opt_size_at_entry > 0 && user_request->Transaction_list.size() == opt_size_at_entry);
+		user_request->Destage_blocked_sig = opt_blocked_sig;
+#endif
 		//step 3. push data into stream cache(only if condition below is met)
 		for( ; !(this -> flush_order.empty()) ; flush_order.pop())
 		{
@@ -506,6 +545,9 @@ namespace SSD_Components
 				target_chip_buffer->buf[target_chip_buffer->next_transaction] = nullptr;
 				target_chip_buffer -> next_transaction = (target_chip_buffer -> next_transaction + 1) % chip_buffer_size;
 				target_chip_buffer -> n_entries--;
+#if (OPT_DESTAGE_SKIP_BLOCKED)
+				ring_pop_count[flush_order.front()]++;
+#endif
 #if (DBG_BUFFER_STATS)
 				Dbg_ring_update((unsigned int)flush_order.front(), target_chip_buffer->n_entries, (unsigned int)(chip_buffer_size - 1));
 				gnDbgFlushedWritePages++;
@@ -563,6 +605,12 @@ namespace SSD_Components
 			read_transfer_info->Stream_id = user_request->Stream_id;
 			service_dram_access_request(read_transfer_info);
 		}
+#if (FIX_DESTAGE_LIST_LEAK)
+		else
+		{
+			delete evicted_cache_slots;//not handed to a memory transfer: nobody else will free it
+		}
+#endif
 
 		if (dram_write_size_in_sectors)//Issue memory write to write data to DRAM
 		{
@@ -729,6 +777,11 @@ namespace SSD_Components
 					auto user_request = ((Data_Cache_Manager_Flash_Advanced*)_my_instance)->waiting_user_requests_queue_for_dram_free_slot[sharing_id].begin();
 					while (user_request != ((Data_Cache_Manager_Flash_Advanced*)_my_instance)->waiting_user_requests_queue_for_dram_free_slot[sharing_id].end())
 					{
+#if (OPT_DESTAGE_SKIP_BLOCKED)
+						if (((Data_Cache_Manager_Flash_Advanced*)_my_instance)->destage_skip(*user_request))
+							gnDestageSkipCount++;
+						else
+#endif
 						((Data_Cache_Manager_Flash_Advanced*)_my_instance)->write_to_destage_buffer(*user_request);
 						if ((*user_request)->Transaction_list.size() == 0)
 							((Data_Cache_Manager_Flash_Advanced*)_my_instance)->waiting_user_requests_queue_for_dram_free_slot[sharing_id].erase(user_request++);

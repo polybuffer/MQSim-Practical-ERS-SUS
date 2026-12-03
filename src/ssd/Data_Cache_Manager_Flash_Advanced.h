@@ -88,6 +88,11 @@ namespace SSD_Components
 		chip_buf chip_buffers[n_chip_buffers];
 		std::set<LPA_type> LPAs[n_chip_buffers];
 		std::queue <size_t> flush_order;
+#if (OPT_DESTAGE_SKIP_BLOCKED)
+		size_t ring_pop_count[n_chip_buffers] = {};//entries popped from each chip buffer so far
+		size_t destage_signature(User_Request* user_request);
+		bool destage_skip(User_Request* user_request);
+#endif
 
 	};
 }

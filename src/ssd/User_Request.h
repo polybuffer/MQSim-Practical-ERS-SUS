@@ -34,6 +34,10 @@ namespace SSD_Components
 		void* Data;
 
 		bool bNeedERSSuspensionOff;
+#if (OPT_DESTAGE_SKIP_BLOCKED)
+		bool Destage_blocked = false;   //the last write_to_destage_buffer call made no progress (all pages rejected by full rings)
+		size_t Destage_blocked_sig = 0; //sum of the ring pop counters of its chips at that time
+#endif
 #if (DBG_BUFFER_STATS)
 		sim_time_type Dbg_data_arrived = 0, Dbg_last_dram_submit = 0, Dbg_last_dram_start = 0;
 		unsigned int Dbg_ring_rejects = 0;

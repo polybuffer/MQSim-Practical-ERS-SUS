@@ -55,6 +55,9 @@ namespace SSD_Components
 		PlaneBookKeepingType *plane_record = &plane_manager[plane_address.ChannelID][plane_address.ChipID][plane_address.DieID][plane_address.PlaneID];
 		if (plane_record->Data_wf[stream_id]->Current_page_write_index > 0)
 			PRINT_ERROR("Illegal operation: the Allocate_Pages_in_block_and_invalidate_remaining_for_preconditioning function should be executed for an erased block!")
+#if (DBG_GC_TIMELINE)
+		plane_record->Data_wf[stream_id]->Dbg_precond = true;
+#endif
 
 		//Assign physical addresses
 		for (int i = 0; i < page_addresses.size(); i++)

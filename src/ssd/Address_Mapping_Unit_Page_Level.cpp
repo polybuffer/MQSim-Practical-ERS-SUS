@@ -4,6 +4,7 @@
 
 #include "Address_Mapping_Unit_Page_Level.h"
 #include "../sim/Dbg_Buffer_Stats.h"
+#include "../sim/Dbg_GC_Timeline.h"
 #include "Stats.h"
 #include "../utils/Logical_Address_Partitioning_Unit.h"
 
@@ -776,6 +777,9 @@ namespace SSD_Components
 									addresses.push_back(addr);
 								}
 								block_manager->Allocate_Pages_in_block_and_invalidate_remaining_for_preconditioning(stream_id, plane_address, addresses);
+#if (DBG_GC_TIMELINE)
+								gGcwPrecondLpas += addresses.size();
+#endif
 
 								//Update mapping table
 								for (auto const &address : addresses)
@@ -1227,6 +1231,9 @@ namespace SSD_Components
 		{
 			if (is_for_gc)
 				PRINT_ERROR("Unexpected mapping table status in allocate_page_in_plane_for_user_write function for a GC/WL write!")
+#if (DBG_GC_TIMELINE)
+			gGcwFirstWrites++;
+#endif
 		}
 		else
 		{

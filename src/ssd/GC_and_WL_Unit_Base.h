@@ -55,6 +55,9 @@ namespace SSD_Components
 		static void Dbg_window(bool final);
 #endif//Prints the stall diagnostics; with final=false at most once every 20 simulated seconds
 #endif
+#if (DBG_GC_TIMELINE)
+		static void Gcw_window(bool final);//Prints the GC/WA timeline lines (see sim/Dbg_GC_Timeline.h)
+#endif
 		void Start_simulation();
 		void Validate_simulation_config();
 		void Execute_simulator_event(MQSimEngine::Sim_Event*);

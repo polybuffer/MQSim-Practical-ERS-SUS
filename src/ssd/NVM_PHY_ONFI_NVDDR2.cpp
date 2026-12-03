@@ -2,6 +2,7 @@
 #include "../sim/Engine.h"
 #include "NVM_PHY_ONFI_NVDDR2.h"
 #include "Stats.h"
+#include "../sim/Dbg_GC_Timeline.h"
 #include "assert.h"
 
 
@@ -401,6 +402,20 @@ namespace SSD_Components {
 					}
 				}
 //				assert(gnCurrentUserWriteIssueCount >= gnUserPGMPageIssueCount);
+#if (DBG_GC_TIMELINE)
+				{
+					int gcw_class = -1;
+					for (auto gcw_it = transaction_list.begin(); gcw_it != transaction_list.end(); gcw_it++)
+					{
+						int s = ((*gcw_it)->Source == Transaction_Source_Type::USERIO) ? GCW_SRC_USER
+							: ((*gcw_it)->Source == Transaction_Source_Type::GC_WL) ? GCW_SRC_GC : GCW_SRC_CACHE;
+						gGcwProgPagesIssued[s]++;
+						gcw_class = (gcw_class == -1 || gcw_class == s) ? s : GCW_SRC_MIXED;
+					}
+					size_t n = transaction_list.size() < GCW_MAX_PLANES ? transaction_list.size() : GCW_MAX_PLANES;
+					gGcwProgCmd[gcw_class][n]++;
+				}
+#endif
 				if (transaction_list.size() == 1) 
 				{
 					Stats::IssuedProgramCMD++;
@@ -942,6 +957,10 @@ namespace SSD_Components {
 				it != dieBKE->ActiveTransactions.end(); it++, i++)
 			{
 				((NVM_Transaction_Flash_WR*)(*it))->Content = command->Meta_data[i].LPA;
+#if (DBG_GC_TIMELINE)
+				gGcwProgPagesDone[((*it)->Source == Transaction_Source_Type::USERIO) ? GCW_SRC_USER
+					: ((*it)->Source == Transaction_Source_Type::GC_WL) ? GCW_SRC_GC : GCW_SRC_CACHE]++;
+#endif
 				_my_instance->broadcastTransactionServicedSignal(*it);
 				gnONFI_PGM_CompleteCount++;
 			}

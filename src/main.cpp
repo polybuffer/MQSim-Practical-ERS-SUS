@@ -5,6 +5,7 @@
 #include <cstring>
 #include "ssd/SSD_Defs.h"
 #include "sim/Dbg_Buffer_Stats.h"
+#include "sim/Dbg_GC_Timeline.h"
 #include "exec/Execution_Parameter_Set.h"
 #include "exec/SSD_Device.h"
 #include "exec/Host_System.h"
@@ -355,6 +356,12 @@ int main(int argc, char* argv[])
 #if (FIX_USER_READ_PRIORITY)
 		std::cout << "FIX_USER_READ_PRIORITY: TRUE" << std::endl;
 #endif
+#if (FIX_DESTAGE_LIST_LEAK)
+		std::cout << "FIX_DESTAGE_LIST_LEAK: TRUE" << std::endl;
+#endif
+#if (OPT_DESTAGE_SKIP_BLOCKED)
+		std::cout << "OPT_DESTAGE_SKIP_BLOCKED: TRUE" << std::endl;
+#endif
 
 
 #if (ERS_CANCEL_TO_ENABLE)	
@@ -403,6 +410,9 @@ int main(int argc, char* argv[])
 			std::cout <<	gnErsSusToCount[i] << std::endl;
 		}
 
+#if (DBG_GC_TIMELINE)
+		Gcw_window_final();
+#endif
 #if (DBG_STALL_COUNTERS)
 		Dbg_stall_dump(true);
 #endif
@@ -441,6 +451,9 @@ int main(int argc, char* argv[])
 #endif
 #if (FIX_USER_READ_PRIORITY)
 			std::cout << "gnUserReadAheadOfUpdateCount: " << gnUserReadAheadOfUpdateCount << std::endl;
+#endif
+#if (OPT_DESTAGE_SKIP_BLOCKED)
+			std::cout << "gnDestageSkipCount: " << gnDestageSkipCount << std::endl;
 #endif
 #if (FIX_CHIP_BUFFER_MERGE)
 			std::cout << "gnChipBufferMergeCount: " << gnChipBufferMergeCount << std::endl;
